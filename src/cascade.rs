@@ -1,6 +1,7 @@
 //! Cascade PID controller (outer + inner loop).
 
 use crate::pid::PidController;
+use crate::PidError;
 
 #[allow(clippy::new_without_default)]
 /// Cascade controller with two PID loops (outer drives inner setpoint).
@@ -51,17 +52,33 @@ impl MultiCascade {
 
     /// Update multi-loop cascade.
     /// `measurements` are ordered outer-to-inner (same order as controllers).
+    ///
+    /// A step that [`try_update`](Self::try_update) refuses returns 0.
     pub fn update(&mut self, setpoint: f64, measurements: &[f64], dt: f64) -> f64 {
-        assert_eq!(
-            measurements.len(),
-            self.controllers.len(),
-            "measurements must match controller count"
-        );
-        let mut sp = setpoint;
-        for (ctrl, meas) in self.controllers.iter_mut().zip(measurements.iter()) {
-            sp = ctrl.update(sp, *meas, dt);
+        self.try_update(setpoint, measurements, dt).unwrap_or(0.0)
+    }
+
+    /// Like [`update`](Self::update), but reports why a step was refused. On
+    /// error no controller changes.
+    pub fn try_update(
+        &mut self,
+        setpoint: f64,
+        measurements: &[f64],
+        dt: f64,
+    ) -> Result<f64, PidError> {
+        if measurements.len() != self.controllers.len() {
+            return Err(PidError::CountMismatch);
         }
-        sp
+        if !(setpoint.is_finite() && measurements.iter().all(|m| m.is_finite())) {
+            return Err(PidError::NotFinite);
+        }
+        let mut next = self.controllers.clone();
+        let mut sp = setpoint;
+        for (ctrl, meas) in next.iter_mut().zip(measurements) {
+            sp = ctrl.try_update(sp, *meas, dt)?;
+        }
+        self.controllers = next;
+        Ok(sp)
     }
 
     /// Reset all controllers.
