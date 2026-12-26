@@ -49,7 +49,11 @@ impl StepResponse {
             }
         }
 
-        Some(StepResponse { gain, time_constant, dead_time })
+        Some(StepResponse {
+            gain,
+            time_constant,
+            dead_time,
+        })
     }
 }
 
@@ -184,8 +188,14 @@ mod tests {
     #[test]
     fn test_step_response_analysis() {
         let data: Vec<(f64, f64)> = vec![
-            (0.0, 0.0), (0.5, 0.0), (1.0, 0.1), (2.0, 0.4),
-            (3.0, 0.7), (5.0, 0.9), (8.0, 0.98), (10.0, 1.0),
+            (0.0, 0.0),
+            (0.5, 0.0),
+            (1.0, 0.1),
+            (2.0, 0.4),
+            (3.0, 0.7),
+            (5.0, 0.9),
+            (8.0, 0.98),
+            (10.0, 1.0),
         ];
         let resp = StepResponse::from_step_data(&data, 1.0).unwrap();
         assert!(resp.gain > 0.0);

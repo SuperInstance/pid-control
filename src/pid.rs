@@ -130,7 +130,11 @@ mod tests {
             measurement += output * dt;
         }
         // Should converge close to setpoint
-        assert!((measurement - 1.0).abs() < 0.05, "measurement={}", measurement);
+        assert!(
+            (measurement - 1.0).abs() < 0.05,
+            "measurement={}",
+            measurement
+        );
     }
 
     #[test]
@@ -158,7 +162,11 @@ mod tests {
             let output = pid.update(1.0, measurement, dt);
             measurement += output * dt;
         }
-        assert!((measurement - 1.0).abs() < 0.1, "after disturbance measurement={}", measurement);
+        assert!(
+            (measurement - 1.0).abs() < 0.1,
+            "after disturbance measurement={}",
+            measurement
+        );
     }
 
     #[test]
@@ -191,7 +199,11 @@ mod tests {
         }
         // Pure P controller has steady-state error
         let error = (1.0 - measurement).abs();
-        assert!(error > 0.001, "pure P should have steady-state error, error={}", error);
+        assert!(
+            error > 0.001,
+            "pure P should have steady-state error, error={}",
+            error
+        );
     }
 
     #[test]
@@ -203,6 +215,10 @@ mod tests {
             let output = pid.update(1.0, measurement, dt);
             measurement += (output - measurement) * dt;
         }
-        assert!((measurement - 1.0).abs() < 0.01, "PI should eliminate steady-state error, got {}", measurement);
+        assert!(
+            (measurement - 1.0).abs() < 0.01,
+            "PI should eliminate steady-state error, got {}",
+            measurement
+        );
     }
 }

@@ -88,7 +88,9 @@ pub struct AntiWindupPid {
 impl AntiWindupPid {
     pub fn new(kp: f64, ki: f64, kd: f64, config: AntiWindupConfig) -> Self {
         Self {
-            kp, ki, kd,
+            kp,
+            ki,
+            kd,
             out_min: f64::NEG_INFINITY,
             out_max: f64::INFINITY,
             config,
@@ -121,7 +123,9 @@ impl AntiWindupPid {
 
         // Conditional integration check
         let raw_i = self.integral + error * dt;
-        let should = self.config.should_integrate(error, p_term, self.out_min, self.out_max);
+        let should = self
+            .config
+            .should_integrate(error, p_term, self.out_min, self.out_max);
         if should {
             self.integral = self.config.clamp_integral(raw_i);
         }
@@ -163,20 +167,22 @@ mod tests {
     #[test]
     fn test_clamping_anti_windup() {
         let config = AntiWindupConfig::clamping(-5.0, 5.0);
-        let mut pid = AntiWindupPid::new(1.0, 10.0, 0.0, config)
-            .with_output_limits(-10.0, 10.0);
+        let mut pid = AntiWindupPid::new(1.0, 10.0, 0.0, config).with_output_limits(-10.0, 10.0);
         // Large error should saturate but integral should be clamped
         for _ in 0..100 {
             pid.update(10.0, 0.0, 0.01);
         }
-        assert!(pid.integral.abs() <= 5.1, "integral clamped: {}", pid.integral);
+        assert!(
+            pid.integral.abs() <= 5.1,
+            "integral clamped: {}",
+            pid.integral
+        );
     }
 
     #[test]
     fn test_back_calc_anti_windup() {
         let config = AntiWindupConfig::back_calc(1.0);
-        let mut pid = AntiWindupPid::new(1.0, 5.0, 0.0, config)
-            .with_output_limits(-10.0, 10.0);
+        let mut pid = AntiWindupPid::new(1.0, 5.0, 0.0, config).with_output_limits(-10.0, 10.0);
         for _ in 0..50 {
             pid.update(5.0, 0.0, 0.01);
         }
@@ -187,8 +193,7 @@ mod tests {
     #[test]
     fn test_conditional_integration() {
         let config = AntiWindupConfig::conditional();
-        let mut pid = AntiWindupPid::new(1.0, 5.0, 0.0, config)
-            .with_output_limits(-10.0, 10.0);
+        let mut pid = AntiWindupPid::new(1.0, 5.0, 0.0, config).with_output_limits(-10.0, 10.0);
         // Drive to saturation
         for _ in 0..200 {
             pid.update(100.0, 0.0, 0.01);

@@ -19,7 +19,13 @@ impl CascadeController {
     }
 
     /// Update cascade: outer PID produces setpoint for inner PID.
-    pub fn update(&mut self, outer_setpoint: f64, outer_measurement: f64, inner_measurement: f64, dt: f64) -> f64 {
+    pub fn update(
+        &mut self,
+        outer_setpoint: f64,
+        outer_measurement: f64,
+        inner_measurement: f64,
+        dt: f64,
+    ) -> f64 {
         let inner_setpoint = self.outer.update(outer_setpoint, outer_measurement, dt);
         self.inner.update(inner_setpoint, inner_measurement, dt)
     }
@@ -46,7 +52,11 @@ impl MultiCascade {
     /// Update multi-loop cascade.
     /// `measurements` are ordered outer-to-inner (same order as controllers).
     pub fn update(&mut self, setpoint: f64, measurements: &[f64], dt: f64) -> f64 {
-        assert_eq!(measurements.len(), self.controllers.len(), "measurements must match controller count");
+        assert_eq!(
+            measurements.len(),
+            self.controllers.len(),
+            "measurements must match controller count"
+        );
         let mut sp = setpoint;
         for (ctrl, meas) in self.controllers.iter_mut().zip(measurements.iter()) {
             sp = ctrl.update(sp, *meas, dt);
@@ -136,6 +146,10 @@ mod tests {
             inner_meas += output * dt;
             outer_meas = inner_meas;
         }
-        assert!((outer_meas - 1.0).abs() < 0.15, "after inner disturbance: {}", outer_meas);
+        assert!(
+            (outer_meas - 1.0).abs() < 0.15,
+            "after inner disturbance: {}",
+            outer_meas
+        );
     }
 }
