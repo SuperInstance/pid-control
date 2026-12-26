@@ -23,7 +23,7 @@ pub struct PidController {
     prev_error: f64,
     prev_measurement: f64,
     first_update: bool,
-    last_output: f64,
+    pub(crate) last_output: f64,
 }
 
 impl PidController {

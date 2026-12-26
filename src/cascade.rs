@@ -53,9 +53,11 @@ impl MultiCascade {
     /// Update multi-loop cascade.
     /// `measurements` are ordered outer-to-inner (same order as controllers).
     ///
-    /// A step that [`try_update`](Self::try_update) refuses returns 0.
+    /// A step that [`try_update`](Self::try_update) refuses changes nothing and
+    /// returns the previous output (0 before the first good step).
     pub fn update(&mut self, setpoint: f64, measurements: &[f64], dt: f64) -> f64 {
-        self.try_update(setpoint, measurements, dt).unwrap_or(0.0)
+        self.try_update(setpoint, measurements, dt)
+            .unwrap_or_else(|_| self.controllers.last().map_or(0.0, |c| c.last_output))
     }
 
     /// Like [`update`](Self::update), but reports why a step was refused. On

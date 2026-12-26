@@ -135,3 +135,13 @@ fn plants_that_do_not_oscillate_are_errors() {
     tuner.update(f64::NAN, 0.1);
     assert_eq!(tuner.result(), Err(TuneError::BadInput));
 }
+
+#[test]
+fn refused_multi_cascade_step_repeats_the_previous_output() {
+    let pid = robo_pid_control::PidController::new(2.0, 0.5, 0.0);
+    let mut c = robo_pid_control::cascade::MultiCascade::new(vec![pid.clone(), pid]);
+    let good = c.update(1.0, &[0.0, 0.0], 0.1);
+    assert!(good != 0.0);
+    assert_eq!(c.update(1.0, &[f64::NAN, 0.0], 0.1), good);
+    assert_eq!(c.update(1.0, &[0.0], 0.1), good);
+}
