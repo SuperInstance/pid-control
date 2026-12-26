@@ -1,6 +1,7 @@
 //! Cascade PID controller (outer + inner loop).
 
 use crate::pid::PidController;
+use crate::PidError;
 
 #[allow(clippy::new_without_default)]
 /// Cascade controller with two PID loops (outer drives inner setpoint).
@@ -19,7 +20,13 @@ impl CascadeController {
     }
 
     /// Update cascade: outer PID produces setpoint for inner PID.
-    pub fn update(&mut self, outer_setpoint: f64, outer_measurement: f64, inner_measurement: f64, dt: f64) -> f64 {
+    pub fn update(
+        &mut self,
+        outer_setpoint: f64,
+        outer_measurement: f64,
+        inner_measurement: f64,
+        dt: f64,
+    ) -> f64 {
         let inner_setpoint = self.outer.update(outer_setpoint, outer_measurement, dt);
         self.inner.update(inner_setpoint, inner_measurement, dt)
     }
@@ -45,13 +52,35 @@ impl MultiCascade {
 
     /// Update multi-loop cascade.
     /// `measurements` are ordered outer-to-inner (same order as controllers).
+    ///
+    /// A step that [`try_update`](Self::try_update) refuses changes nothing and
+    /// returns the previous output (0 before the first good step).
     pub fn update(&mut self, setpoint: f64, measurements: &[f64], dt: f64) -> f64 {
-        assert_eq!(measurements.len(), self.controllers.len(), "measurements must match controller count");
-        let mut sp = setpoint;
-        for (ctrl, meas) in self.controllers.iter_mut().zip(measurements.iter()) {
-            sp = ctrl.update(sp, *meas, dt);
+        self.try_update(setpoint, measurements, dt)
+            .unwrap_or_else(|_| self.controllers.last().map_or(0.0, |c| c.last_output))
+    }
+
+    /// Like [`update`](Self::update), but reports why a step was refused. On
+    /// error no controller changes.
+    pub fn try_update(
+        &mut self,
+        setpoint: f64,
+        measurements: &[f64],
+        dt: f64,
+    ) -> Result<f64, PidError> {
+        if measurements.len() != self.controllers.len() {
+            return Err(PidError::CountMismatch);
         }
-        sp
+        if !(setpoint.is_finite() && measurements.iter().all(|m| m.is_finite())) {
+            return Err(PidError::NotFinite);
+        }
+        let mut next = self.controllers.clone();
+        let mut sp = setpoint;
+        for (ctrl, meas) in next.iter_mut().zip(measurements) {
+            sp = ctrl.try_update(sp, *meas, dt)?;
+        }
+        self.controllers = next;
+        Ok(sp)
     }
 
     /// Reset all controllers.
@@ -136,6 +165,10 @@ mod tests {
             inner_meas += output * dt;
             outer_meas = inner_meas;
         }
-        assert!((outer_meas - 1.0).abs() < 0.15, "after inner disturbance: {}", outer_meas);
+        assert!(
+            (outer_meas - 1.0).abs() < 0.15,
+            "after inner disturbance: {}",
+            outer_meas
+        );
     }
 }

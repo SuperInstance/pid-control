@@ -1,5 +1,7 @@
 //! Anti-windup strategies for PID controllers.
 
+use crate::{integrate, PidError};
+
 /// Anti-windup configuration.
 #[derive(Debug, Clone)]
 pub struct AntiWindupConfig {
@@ -7,7 +9,7 @@ pub struct AntiWindupConfig {
     pub integral_min: f64,
     /// Integral term maximum
     pub integral_max: f64,
-    /// Back-calculation coefficient
+    /// Share (0..=1) of the increment that would pass an output limit to hold back
     pub back_calc_coeff: f64,
     /// Enable conditional integration
     pub conditional: bool,
@@ -45,7 +47,14 @@ impl AntiWindupConfig {
     }
 
     /// Apply clamping to an integral value.
+    /// Inverted or NaN limits give NaN.
     pub fn clamp_integral(&self, integral: f64) -> f64 {
+        if !matches!(
+            self.integral_min.partial_cmp(&self.integral_max),
+            Some(std::cmp::Ordering::Less | std::cmp::Ordering::Equal)
+        ) {
+            return f64::NAN;
+        }
         integral.clamp(self.integral_min, self.integral_max)
     }
 
@@ -83,18 +92,22 @@ pub struct AntiWindupPid {
     integral: f64,
     prev_measurement: f64,
     first: bool,
+    last_output: f64,
 }
 
 impl AntiWindupPid {
     pub fn new(kp: f64, ki: f64, kd: f64, config: AntiWindupConfig) -> Self {
         Self {
-            kp, ki, kd,
+            kp,
+            ki,
+            kd,
             out_min: f64::NEG_INFINITY,
             out_max: f64::INFINITY,
             config,
             integral: 0.0,
             prev_measurement: 0.0,
             first: true,
+            last_output: 0.0,
         }
     }
 
@@ -104,55 +117,90 @@ impl AntiWindupPid {
         self
     }
 
-    /// Bumpless transfer: set the integral to match a given output.
+    /// Bumpless transfer: set the integral so that `ki * integral` equals
+    /// `target_output`. The next output matches it only if the setpoint equals
+    /// the measurement. Non-finite values are ignored.
     pub fn bumpless_transfer(&mut self, target_output: f64, measurement: f64) {
         // output ≈ kp*(setpoint - measurement) + ki*integral
         // We don't know setpoint here, so set integral for zero P contribution
-        if self.ki != 0.0 {
-            self.integral = target_output / self.ki;
+        let integral = target_output / self.ki;
+        if !(integral.is_finite() && measurement.is_finite()) {
+            return;
         }
+        self.integral = integral;
         self.prev_measurement = measurement;
     }
 
+    /// One step. A step that [`try_update`](Self::try_update) refuses changes
+    /// nothing and returns the previous output.
     pub fn update(&mut self, setpoint: f64, measurement: f64, dt: f64) -> f64 {
-        let error = setpoint - measurement;
+        self.try_update(setpoint, measurement, dt)
+            .unwrap_or(self.last_output)
+    }
 
-        let p_term = self.kp * error;
-
-        // Conditional integration check
-        let raw_i = self.integral + error * dt;
-        let should = self.config.should_integrate(error, p_term, self.out_min, self.out_max);
-        if should {
-            self.integral = self.config.clamp_integral(raw_i);
+    /// One step. On error the controller state is unchanged.
+    pub fn try_update(
+        &mut self,
+        setpoint: f64,
+        measurement: f64,
+        dt: f64,
+    ) -> Result<f64, PidError> {
+        if !(dt.is_finite() && dt > 0.0) {
+            return Err(PidError::BadTimeStep);
         }
-
+        let c = &self.config;
+        let inputs = [
+            setpoint,
+            measurement,
+            self.kp,
+            self.ki,
+            self.kd,
+            c.back_calc_coeff,
+        ];
+        if !inputs.iter().all(|v| v.is_finite()) {
+            return Err(PidError::NotFinite);
+        }
+        let output_limits_ok = matches!(
+            self.out_min.partial_cmp(&self.out_max),
+            Some(std::cmp::Ordering::Less | std::cmp::Ordering::Equal)
+        );
+        if !(output_limits_ok && c.integral_min <= 0.0 && c.integral_max >= 0.0) {
+            return Err(PidError::BadLimits);
+        }
+        let error = setpoint - measurement;
+        let p_term = self.kp * error;
         let d_term = if self.first {
-            self.first = false;
             0.0
         } else {
             self.kd * -(measurement - self.prev_measurement) / dt
         };
-
-        let output = p_term + self.ki * self.integral + d_term;
+        let integral = c.clamp_integral(integrate(
+            self.integral,
+            error,
+            dt,
+            self.ki,
+            p_term + d_term,
+            (self.out_min, self.out_max),
+            c.back_calc_coeff,
+            c.conditional,
+        ));
+        let output = p_term + self.ki * integral + d_term;
         let clamped = output.clamp(self.out_min, self.out_max);
-
-        // Back-calculation correction
-        if output != clamped {
-            let correction = self.config.back_calc_correction(true, output - clamped);
-            if self.ki != 0.0 {
-                self.integral -= correction / self.ki;
-                self.integral = self.config.clamp_integral(self.integral);
-            }
+        if !(integral.is_finite() && clamped.is_finite()) {
+            return Err(PidError::NotFinite);
         }
-
+        self.integral = integral;
+        self.first = false;
         self.prev_measurement = measurement;
-        clamped
+        self.last_output = clamped;
+        Ok(clamped)
     }
 
     pub fn reset(&mut self) {
         self.integral = 0.0;
         self.prev_measurement = 0.0;
         self.first = true;
+        self.last_output = 0.0;
     }
 }
 
@@ -163,20 +211,22 @@ mod tests {
     #[test]
     fn test_clamping_anti_windup() {
         let config = AntiWindupConfig::clamping(-5.0, 5.0);
-        let mut pid = AntiWindupPid::new(1.0, 10.0, 0.0, config)
-            .with_output_limits(-10.0, 10.0);
+        let mut pid = AntiWindupPid::new(1.0, 10.0, 0.0, config).with_output_limits(-10.0, 10.0);
         // Large error should saturate but integral should be clamped
         for _ in 0..100 {
             pid.update(10.0, 0.0, 0.01);
         }
-        assert!(pid.integral.abs() <= 5.1, "integral clamped: {}", pid.integral);
+        assert!(
+            pid.integral.abs() <= 5.1,
+            "integral clamped: {}",
+            pid.integral
+        );
     }
 
     #[test]
     fn test_back_calc_anti_windup() {
         let config = AntiWindupConfig::back_calc(1.0);
-        let mut pid = AntiWindupPid::new(1.0, 5.0, 0.0, config)
-            .with_output_limits(-10.0, 10.0);
+        let mut pid = AntiWindupPid::new(1.0, 5.0, 0.0, config).with_output_limits(-10.0, 10.0);
         for _ in 0..50 {
             pid.update(5.0, 0.0, 0.01);
         }
@@ -187,8 +237,7 @@ mod tests {
     #[test]
     fn test_conditional_integration() {
         let config = AntiWindupConfig::conditional();
-        let mut pid = AntiWindupPid::new(1.0, 5.0, 0.0, config)
-            .with_output_limits(-10.0, 10.0);
+        let mut pid = AntiWindupPid::new(1.0, 5.0, 0.0, config).with_output_limits(-10.0, 10.0);
         // Drive to saturation
         for _ in 0..200 {
             pid.update(100.0, 0.0, 0.01);

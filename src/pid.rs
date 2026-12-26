@@ -1,5 +1,7 @@
 //! Core PID controller implementation.
 
+use crate::{integrate, PidError};
+
 /// PID controller with configurable gains and output limits.
 #[derive(Debug, Clone)]
 pub struct PidController {
@@ -21,6 +23,7 @@ pub struct PidController {
     prev_error: f64,
     prev_measurement: f64,
     first_update: bool,
+    pub(crate) last_output: f64,
 }
 
 impl PidController {
@@ -37,6 +40,7 @@ impl PidController {
             prev_error: 0.0,
             prev_measurement: 0.0,
             first_update: true,
+            last_output: 0.0,
         }
     }
 
@@ -54,38 +58,73 @@ impl PidController {
     }
 
     /// Compute one PID step, returning the control output.
+    ///
+    /// A step that [`try_update`](Self::try_update) refuses changes nothing and
+    /// returns the previous output (0 before the first good step). Use
+    /// `try_update` if you need to know.
     pub fn update(&mut self, setpoint: f64, measurement: f64, dt: f64) -> f64 {
+        self.try_update(setpoint, measurement, dt)
+            .unwrap_or(self.last_output)
+    }
+
+    /// Compute one PID step. On error the controller state is unchanged.
+    pub fn try_update(
+        &mut self,
+        setpoint: f64,
+        measurement: f64,
+        dt: f64,
+    ) -> Result<f64, PidError> {
+        if !(dt.is_finite() && dt > 0.0) {
+            return Err(PidError::BadTimeStep);
+        }
+        let inputs = [
+            setpoint,
+            measurement,
+            self.kp,
+            self.ki,
+            self.kd,
+            self.setpoint_weight,
+        ];
+        if !inputs.iter().all(|v| v.is_finite()) {
+            return Err(PidError::NotFinite);
+        }
+        // Also false when either limit is NaN.
+        if !matches!(
+            self.out_min.partial_cmp(&self.out_max),
+            Some(std::cmp::Ordering::Less | std::cmp::Ordering::Equal)
+        ) {
+            return Err(PidError::BadLimits);
+        }
         let error = setpoint - measurement;
-
-        // Proportional term (with setpoint weighting)
+        // Setpoint weighting applies to the proportional term only.
         let p_term = self.kp * (self.setpoint_weight * setpoint - measurement);
-
-        // Integral term
-        self.integral += error * dt;
-
-        // Derivative term (on measurement to avoid derivative kick)
+        // Derivative on measurement avoids a kick when the setpoint steps.
         let d_term = if self.first_update {
-            self.first_update = false;
             0.0
         } else {
             self.kd * -(measurement - self.prev_measurement) / dt
         };
-
-        // Raw output before clamping
-        let output = p_term + self.ki * self.integral + d_term;
-
-        // Clamp output
+        let integral = integrate(
+            self.integral,
+            error,
+            dt,
+            self.ki,
+            p_term + d_term,
+            (self.out_min, self.out_max),
+            1.0,
+            false,
+        );
+        let output = p_term + self.ki * integral + d_term;
         let clamped = output.clamp(self.out_min, self.out_max);
-
-        // Anti-windup: back-calculate integral if output was clamped
-        if output != clamped && self.ki != 0.0 {
-            self.integral -= (output - clamped) / self.ki;
+        if !(integral.is_finite() && clamped.is_finite()) {
+            return Err(PidError::NotFinite);
         }
-
+        self.integral = integral;
+        self.first_update = false;
         self.prev_error = error;
         self.prev_measurement = measurement;
-
-        clamped
+        self.last_output = clamped;
+        Ok(clamped)
     }
 
     /// Reset the controller state.
@@ -94,6 +133,7 @@ impl PidController {
         self.prev_error = 0.0;
         self.prev_measurement = 0.0;
         self.first_update = true;
+        self.last_output = 0.0;
     }
 
     /// Get the current integral accumulator.
@@ -130,7 +170,11 @@ mod tests {
             measurement += output * dt;
         }
         // Should converge close to setpoint
-        assert!((measurement - 1.0).abs() < 0.05, "measurement={}", measurement);
+        assert!(
+            (measurement - 1.0).abs() < 0.05,
+            "measurement={}",
+            measurement
+        );
     }
 
     #[test]
@@ -158,7 +202,11 @@ mod tests {
             let output = pid.update(1.0, measurement, dt);
             measurement += output * dt;
         }
-        assert!((measurement - 1.0).abs() < 0.1, "after disturbance measurement={}", measurement);
+        assert!(
+            (measurement - 1.0).abs() < 0.1,
+            "after disturbance measurement={}",
+            measurement
+        );
     }
 
     #[test]
@@ -191,7 +239,11 @@ mod tests {
         }
         // Pure P controller has steady-state error
         let error = (1.0 - measurement).abs();
-        assert!(error > 0.001, "pure P should have steady-state error, error={}", error);
+        assert!(
+            error > 0.001,
+            "pure P should have steady-state error, error={}",
+            error
+        );
     }
 
     #[test]
@@ -203,6 +255,10 @@ mod tests {
             let output = pid.update(1.0, measurement, dt);
             measurement += (output - measurement) * dt;
         }
-        assert!((measurement - 1.0).abs() < 0.01, "PI should eliminate steady-state error, got {}", measurement);
+        assert!(
+            (measurement - 1.0).abs() < 0.01,
+            "PI should eliminate steady-state error, got {}",
+            measurement
+        );
     }
 }
